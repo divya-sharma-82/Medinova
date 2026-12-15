@@ -1,0 +1,158 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Core authenticated user profile and assigned role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["patient", "doctor", "admin"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "PatientProfile": {
+      "title": "PatientProfile",
+      "description": "Patient demographic, emergency contact, and medical history summary.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "maxLength": 32 },
+        "bloodGroup": { "type": "string", "maxLength": 10 },
+        "allergies": { "type": "string", "maxLength": 600 },
+        "chronicConditions": { "type": "string", "maxLength": 600 },
+        "emergencyContactName": { "type": "string", "maxLength": 120 },
+        "emergencyContactPhone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "updatedAt"]
+    },
+    "DoctorProfile": {
+      "title": "DoctorProfile",
+      "description": "Healthcare provider profile, credentials, verification status, and schedule.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "specialization": { "type": "string", "maxLength": 100 },
+        "qualification": { "type": "string", "maxLength": 160 },
+        "experienceYears": { "type": "number" },
+        "licenseNumber": { "type": "string", "maxLength": 80 },
+        "bio": { "type": "string", "maxLength": 800 },
+        "consultationFee": { "type": "number" },
+        "clinicLocation": { "type": "string", "maxLength": 200 },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "availableDays": { "type": "array" },
+        "availableSlots": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "fullName", "specialization", "qualification", "verificationStatus", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Scheduled consultation linking a patient and a verified doctor.",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 120 },
+        "doctorId": { "type": "string", "maxLength": 128 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "specialization": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "maxLength": 20 },
+        "timeSlot": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled", "rejected"] },
+        "reason": { "type": "string", "maxLength": 500 },
+        "symptomSummary": { "type": "string", "maxLength": 1600 },
+        "consultationNotes": { "type": "string", "maxLength": 2000 },
+        "slotLockId": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "doctorId", "date", "timeSlot", "status", "slotLockId", "createdAt", "updatedAt"]
+    },
+    "MedicalRecord": {
+      "title": "MedicalRecord",
+      "description": "Uploaded medical report or prescription metadata stored with Firebase Storage URL.",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 160 },
+        "category": { "type": "string", "enum": ["lab-report", "prescription", "imaging", "discharge-summary", "other"] },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileType": { "type": "string", "maxLength": 80 },
+        "fileSize": { "type": "number" },
+        "storagePath": { "type": "string", "maxLength": 400 },
+        "downloadURL": { "type": "string", "maxLength": 1000 },
+        "sharedWithDoctorIds": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "title", "category", "fileName", "storagePath", "downloadURL", "createdAt"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "Official consultation prescription authored by a verified doctor.",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 120 },
+        "doctorId": { "type": "string", "maxLength": 128 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "diagnosisNote": { "type": "string", "maxLength": 600 },
+        "medications": { "type": "array" },
+        "instructions": { "type": "string", "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "doctorId", "medications", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "Per-user alerts and platform announcements.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "message": { "type": "string", "maxLength": 600 },
+        "type": { "type": "string", "enum": ["appointment", "record", "verification", "system", "reminder"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "type", "read", "createdAt"]
+    },
+    "HealthArticle": {
+      "title": "HealthArticle",
+      "description": "Educational health tips and articles published by administrators.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 180 },
+        "category": { "type": "string", "maxLength": 60 },
+        "summary": { "type": "string", "maxLength": 400 },
+        "content": { "type": "string", "maxLength": 5000 },
+        "readMinutes": { "type": "number" },
+        "authorName": { "type": "string", "maxLength": 100 },
+        "published": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "summary", "content", "published", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "UserProfile", "description": "User accounts and roles" },
+    "/patients/{patientId}": { "schema": "PatientProfile", "description": "Private patient medical profiles" },
+    "/doctors/{doctorId}": { "schema": "DoctorProfile", "description": "Doctor profiles and verification state" },
+    "/appointments/{appointmentId}": { "schema": "Appointment", "description": "Patient-doctor consultations" },
+    "/slotLocks/{slotLockId}": { "schema": "Appointment", "description": "Atomic unique doctor+date+slot locks preventing double booking" },
+    "/medicalRecords/{recordId}": { "schema": "MedicalRecord", "description": "Patient medical record metadata" },
+    "/prescriptions/{prescriptionId}": { "schema": "Prescription", "description": "Doctor-authored prescriptions" },
+    "/notifications/{notificationId}": { "schema": "Notification", "description": "User notifications" },
+    "/articles/{articleId}": { "schema": "HealthArticle", "description": "Published health articles" }
+  }
+}

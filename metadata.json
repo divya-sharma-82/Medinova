@@ -1,0 +1,6 @@
+{
+  "name": "MediNova AI – Your Health, Our Intelligence.",
+  "description": "Smarter Healthcare. Better Tomorrow. An AI-powered 3D healthcare platform with bilingual Gemini health assistant, verified doctor appointments, secure medical records, and role-based dashboards.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,51 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Deny everything by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Strictly require Firebase Auth email_verified token claim
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAllowedMedicalFile() {
+      return request.resource.size < 10 * 1024 * 1024 && (
+        request.resource.contentType == 'application/pdf' ||
+        request.resource.contentType == 'image/jpeg' ||
+        request.resource.contentType == 'image/png'
+      );
+    }
+
+    function isAllowedAvatar() {
+      return request.resource.size < 4 * 1024 * 1024 && (
+        request.resource.contentType == 'image/jpeg' ||
+        request.resource.contentType == 'image/png' ||
+        request.resource.contentType == 'image/webp'
+      );
+    }
+
+    // Patient medical records (reports, prescriptions, imaging) - strictly verified users
+    match /medicalRecords/{patientId}/{fileName} {
+      allow read: if isVerifiedUser();
+      allow write: if isVerifiedUser() && request.auth.uid == patientId && isAllowedMedicalFile();
+      allow delete: if isVerifiedUser() && request.auth.uid == patientId;
+    }
+
+    // My Files section (users/{uid}/files uploads) - strictly verified owner
+    match /medicalFiles/{userId}/{fileName} {
+      allow read: if isVerifiedUser() && request.auth.uid == userId;
+      allow write: if isVerifiedUser() && request.auth.uid == userId && isAllowedMedicalFile();
+      allow delete: if isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // User profile avatars
+    match /avatars/{userId}/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedUser() && request.auth.uid == userId && isAllowedAvatar();
+      allow delete: if isVerifiedUser() && request.auth.uid == userId;
+    }
+  }
+}

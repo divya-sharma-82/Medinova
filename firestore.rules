@@ -1,0 +1,448 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Server-side verification gate: relies strictly on Firebase Auth token claim
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Server-side admin check: requires verified email + trusted /admins doc OR bootstrapped owner email
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'divyasharma2811258@gmail.com'
+      );
+    }
+
+    function isVerifiedDoctor(uid) {
+      return isVerifiedEmail() &&
+        exists(/databases/$(database)/documents/doctors/$(uid)) &&
+        get(/databases/$(database)/documents/doctors/$(uid)).data.verificationStatus == 'verified';
+    }
+
+    function isTargetVerifiedDoctor(uid) {
+      return exists(/databases/$(database)/documents/doctors/$(uid)) &&
+        get(/databases/$(database)/documents/doctors/$(uid)).data.verificationStatus == 'verified';
+    }
+
+    function isValidUserData(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['patient', 'doctor', 'admin'];
+    }
+
+    function isValidPatientData(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'updatedAt'])
+        && data.uid is string && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120;
+    }
+
+    function isValidDoctorData(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'specialization', 'qualification', 'verificationStatus', 'updatedAt'])
+        && data.uid is string && data.uid.size() <= 128
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.specialization is string && data.specialization.size() <= 100
+        && data.qualification is string && data.qualification.size() <= 160
+        && data.verificationStatus in ['pending', 'verified', 'rejected'];
+    }
+
+    function isValidAppointmentData(data) {
+      return data.keys().hasAll(['patientId', 'doctorId', 'date', 'timeSlot', 'status', 'slotLockId', 'createdAt', 'updatedAt'])
+        && data.patientId is string && data.patientId.size() <= 128
+        && data.doctorId is string && data.doctorId.size() <= 128
+        && data.date is string && data.date.size() <= 20
+        && data.timeSlot is string && data.timeSlot.size() <= 32
+        && data.slotLockId is string && data.slotLockId.size() <= 200
+        && data.status in ['pending', 'confirmed', 'completed', 'cancelled', 'rejected'];
+    }
+
+    // Admins registry (strictly verified accounts)
+    match /admins/{adminUid} {
+      allow get: if isVerifiedEmail() && (request.auth.uid == adminUid || isAdmin());
+      allow list, write: if false;
+    }
+
+    // Users collection: allow initial signup creation while unverified (no admin role),
+    // but require verified email for profile updates and admin listing.
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidUserData(incoming())
+        && incoming().uid == request.auth.uid
+        && (incoming().role in ['patient', 'doctor'] || isAdmin());
+      allow update: if isVerifiedEmail() && isValidId(userId) && isValidUserData(incoming()) && (
+        isAdmin() ||
+        (request.auth.uid == userId
+          && incoming().uid == existing().uid
+          && incoming().role == existing().role
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'photoURL', 'updatedAt']))
+      );
+      allow delete: if isAdmin();
+
+      // Protected per-user subcollections: strictly require verified email
+      match /chatHistory/{msgId} {
+        allow read, write: if isVerifiedEmail() && request.auth.uid == userId;
+      }
+      match /reminders/{reminderId} {
+        allow read, write: if isVerifiedEmail() && request.auth.uid == userId;
+      }
+      match /wellnessLogs/{logId} {
+        allow read, write: if isVerifiedEmail() && request.auth.uid == userId;
+      }
+
+      // Free Plan atomic quota tracker for My Files (max 5 files; cannot delete or reset)
+      match /meta/fileQuota {
+        allow get: if isVerifiedEmail() && (request.auth.uid == userId || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedEmail()
+          && request.auth.uid == userId
+          && incoming().plan == 'free'
+          && incoming().limit == 5
+          && incoming().fileCount is int
+          && incoming().fileCount >= 0
+          && incoming().fileCount <= 5
+          && incoming().keys().hasOnly(['fileCount', 'plan', 'limit', 'updatedAt']);
+        allow update: if isVerifiedEmail() && (
+          isAdmin() ||
+          (request.auth.uid == userId
+            && incoming().plan == 'free'
+            && incoming().limit == 5
+            && incoming().plan == existing().plan
+            && incoming().limit == existing().limit
+            && incoming().fileCount is int
+            && incoming().fileCount >= 0
+            && incoming().fileCount <= 5
+            && (incoming().fileCount == existing().fileCount + 1 || incoming().fileCount == existing().fileCount - 1)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fileCount', 'updatedAt']))
+        );
+        allow delete: if false;
+      }
+
+      // My Files authoritative path: users/{userId}/files/{fileId} (strict owner-only, max 5 files on Free Plan)
+      match /files/{fileId} {
+        allow get, list: if isVerifiedEmail() && (request.auth.uid == userId || isAdmin());
+        allow create: if isVerifiedEmail()
+          && request.auth.uid == userId
+          && incoming().userId == request.auth.uid
+          && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+          && incoming().fileName is string && incoming().fileName.size() >= 1 && incoming().fileName.size() <= 200
+          && incoming().fileSize is number && incoming().fileSize > 0 && incoming().fileSize <= 10485760
+          && incoming().fileType in ['application/pdf', 'image/jpeg', 'image/png']
+          && incoming().storagePath is string && incoming().storagePath.size() <= 400
+          && exists(/databases/$(database)/documents/users/$(userId)/meta/fileQuota)
+          && get(/databases/$(database)/documents/users/$(userId)/meta/fileQuota).data.fileCount >= 1
+          && get(/databases/$(database)/documents/users/$(userId)/meta/fileQuota).data.fileCount <= 5;
+        allow update: if isVerifiedEmail() && (
+          isAdmin() ||
+          (request.auth.uid == userId
+            && existing().userId == request.auth.uid
+            && incoming().userId == existing().userId
+            && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'sharedWithDoctorIds', 'updatedAt']))
+        );
+        allow delete: if isVerifiedEmail() && (
+          (request.auth.uid == userId && resource.data.userId == request.auth.uid) ||
+          isAdmin()
+        );
+      }
+    }
+
+    // Patients collection: allow initial empty shell creation on signup,
+    // strictly require verified email for reading or updating sensitive health data.
+    match /patients/{patientId} {
+      allow get: if isVerifiedEmail() && isValidId(patientId) && (request.auth.uid == patientId || isAdmin() || isVerifiedDoctor(request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidId(patientId) && request.auth.uid == patientId && isValidPatientData(incoming()) && incoming().uid == request.auth.uid;
+      allow update: if isVerifiedEmail() && isValidId(patientId) && isValidPatientData(incoming()) && (request.auth.uid == patientId || isAdmin()) && incoming().uid == existing().uid;
+      allow delete: if isAdmin();
+    }
+
+    // Doctors collection: allow pending registration on signup,
+    // verified profiles remain browsable publicly, mutations strictly require verified email.
+    match /doctors/{doctorId} {
+      allow get: if isValidId(doctorId) && (resource.data.verificationStatus == 'verified' || (isSignedIn() && request.auth.uid == doctorId) || isAdmin());
+      allow list: if resource.data.verificationStatus == 'verified' || isAdmin();
+      allow create: if isSignedIn() && isValidId(doctorId) && request.auth.uid == doctorId
+        && isValidDoctorData(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().verificationStatus == 'pending';
+      allow update: if isVerifiedEmail() && isValidId(doctorId) && isValidDoctorData(incoming()) && (
+        isAdmin() ||
+        (request.auth.uid == doctorId
+          && incoming().uid == existing().uid
+          && incoming().verificationStatus == existing().verificationStatus
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'specialization', 'qualification', 'experienceYears',
+            'licenseNumber', 'bio', 'consultationFee', 'clinicLocation',
+            'availableDays', 'availableSlots', 'updatedAt'
+          ]))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Atomic slot locks (verified users can check/book/release slots)
+    match /slotLocks/{lockId} {
+      allow get: if isVerifiedEmail();
+      allow list: if resource.data.doctorId is string;
+      allow create: if isVerifiedEmail()
+        && incoming().patientId == request.auth.uid
+        && incoming().doctorId is string
+        && isTargetVerifiedDoctor(incoming().doctorId);
+      allow delete: if isVerifiedEmail() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow update: if false;
+    }
+
+    // Appointments collection: strictly require verified email
+    match /appointments/{appointmentId} {
+      allow get: if isVerifiedEmail() && isValidId(appointmentId) && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isVerifiedEmail() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && isValidAppointmentData(incoming())
+        && incoming().patientId == request.auth.uid
+        && incoming().status == 'pending'
+        && isTargetVerifiedDoctor(incoming().doctorId);
+      allow update: if isVerifiedEmail() && isValidAppointmentData(incoming()) && (
+        isAdmin() ||
+        (existing().patientId == request.auth.uid
+          && existing().status in ['pending', 'confirmed']
+          && incoming().patientId == existing().patientId
+          && incoming().doctorId == existing().doctorId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'date', 'timeSlot', 'slotLockId', 'reason', 'updatedAt'])
+          && incoming().status in ['pending', 'cancelled']) ||
+        (existing().doctorId == request.auth.uid
+          && isVerifiedDoctor(request.auth.uid)
+          && incoming().patientId == existing().patientId
+          && incoming().doctorId == existing().doctorId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'consultationNotes', 'updatedAt'])
+          && incoming().status in ['confirmed', 'rejected', 'completed'])
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Medical Records: strictly require verified email
+    match /medicalRecords/{recordId} {
+      allow get: if isVerifiedEmail() && (
+        resource.data.patientId == request.auth.uid ||
+        (resource.data.sharedWithDoctorIds is list && request.auth.uid in resource.data.sharedWithDoctorIds && isVerifiedDoctor(request.auth.uid)) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedEmail() && (
+        resource.data.patientId == request.auth.uid ||
+        (resource.data.sharedWithDoctorIds is list && request.auth.uid in resource.data.sharedWithDoctorIds) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && incoming().patientId == request.auth.uid
+        && incoming().title is string && incoming().title.size() <= 160
+        && incoming().storagePath is string && incoming().storagePath.size() <= 400;
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (existing().patientId == request.auth.uid
+          && incoming().patientId == existing().patientId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['sharedWithDoctorIds', 'notes', 'title', 'category']))
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.patientId == request.auth.uid || isAdmin());
+    }
+
+    // Prescriptions: strictly require verified email
+    match /prescriptions/{prescriptionId} {
+      allow get, list: if isVerifiedEmail() && (
+        resource.data.patientId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && isVerifiedDoctor(request.auth.uid)
+        && incoming().doctorId == request.auth.uid
+        && incoming().patientId is string
+        && incoming().medications is list;
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (resource.data.doctorId == request.auth.uid && isVerifiedDoctor(request.auth.uid))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Notifications: strictly require verified email
+    match /notifications/{notifId} {
+      allow get, list: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedEmail()
+        && incoming().userId is string && incoming().userId.size() <= 128
+        && incoming().title is string && incoming().title.size() <= 140
+        && incoming().message is string && incoming().message.size() <= 600;
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (resource.data.userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Public health articles (managed by verified admins)
+    match /articles/{articleId} {
+      allow get, list: if resource.data.published == true || isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Contact form submissions (public submit; only verified admins read)
+    match /contactMessages/{messageId} {
+      allow create: if incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 120
+        && incoming().email is string && incoming().email.size() <= 200
+        && incoming().message is string && incoming().message.size() >= 5 && incoming().message.size() <= 2000;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Patient Dashboard Workspace Collections (strict verified-UID ownership)
+    // ------------------------------------------------------------------
+
+    // My Files: medicalFiles (strictly owner, explicitly shared doctor, or admin)
+    match /medicalFiles/{fileId} {
+      allow get: if isVerifiedEmail() && (
+        resource.data.userId == request.auth.uid ||
+        (resource.data.sharedWithDoctorIds is list && request.auth.uid in resource.data.sharedWithDoctorIds) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedEmail() && (
+        resource.data.userId == request.auth.uid ||
+        (resource.data.sharedWithDoctorIds is list && request.auth.uid in resource.data.sharedWithDoctorIds) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && incoming().userId == request.auth.uid
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+        && incoming().fileSize is number && incoming().fileSize > 0 && incoming().fileSize <= 10485760
+        && incoming().fileType in ['application/pdf', 'image/jpeg', 'image/png']
+        && incoming().storagePath is string && incoming().storagePath.size() <= 400;
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'category', 'sharedWithDoctorIds', 'updatedAt']))
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // My Notes: personalNotes (strictly owner only — never readable by doctors or other users)
+    match /personalNotes/{noteId} {
+      allow get, list: if isVerifiedEmail() && resource.data.userId == request.auth.uid;
+      allow create: if isVerifiedEmail()
+        && incoming().userId == request.auth.uid
+        && incoming().title is string && incoming().title.size() <= 160
+        && incoming().description is string && incoming().description.size() <= 8000;
+      allow update: if isVerifiedEmail()
+        && existing().userId == request.auth.uid
+        && incoming().userId == existing().userId
+        && incoming().title is string && incoming().title.size() <= 160
+        && incoming().description is string && incoming().description.size() <= 8000;
+      allow delete: if isVerifiedEmail() && resource.data.userId == request.auth.uid;
+    }
+
+    // Team Members: patient owner manages team; linked doctor can update status on invite response
+    match /teamMembers/{memberId} {
+      allow get, list: if isVerifiedEmail() && (
+        resource.data.userId == request.auth.uid ||
+        (resource.data.doctorId is string && resource.data.doctorId == request.auth.uid) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && incoming().userId == request.auth.uid
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+        && incoming().doctorName is string && incoming().doctorName.size() <= 120
+        && incoming().status in ['pending', 'active', 'rejected'];
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().status in ['pending', 'active', 'rejected']) ||
+        (existing().doctorId is string && existing().doctorId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doctorId', 'updatedAt'])
+          && incoming().status in ['active', 'rejected'])
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Team Invitations: patient sender or targeted doctor (by UID or verified email)
+    match /teamInvitations/{inviteId} {
+      allow get, list: if isVerifiedEmail() && (
+        resource.data.userId == request.auth.uid ||
+        (resource.data.doctorId is string && resource.data.doctorId == request.auth.uid) ||
+        (resource.data.doctorEmail is string && resource.data.doctorEmail == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && incoming().userId == request.auth.uid
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160
+        && incoming().doctorName is string && incoming().doctorName.size() <= 120
+        && incoming().status == 'pending';
+      allow update: if isVerifiedEmail() && (
+        isAdmin() ||
+        (existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().status in ['pending', 'accepted', 'rejected']) ||
+        ((existing().doctorId == request.auth.uid || existing().doctorEmail == request.auth.token.email)
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'doctorId', 'updatedAt'])
+          && incoming().status in ['accepted', 'rejected'])
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    // Shared Medical Records: explicit consent link between patient file and authorized doctor
+    match /sharedMedicalRecords/{shareId} {
+      allow get, list: if isVerifiedEmail() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.doctorId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedEmail()
+        && incoming().userId == request.auth.uid
+        && incoming().fileId is string && incoming().fileId.size() <= 160
+        && incoming().doctorId is string && incoming().doctorId.size() <= 128
+        && incoming().title is string && incoming().title.size() <= 160
+        && incoming().consentGranted == true;
+      allow update: if isVerifiedEmail() && (
+        existing().userId == request.auth.uid && incoming().userId == existing().userId
+      );
+      allow delete: if isVerifiedEmail() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+  }
+}
